@@ -1,0 +1,11 @@
+{
+  "name": "articlesh-cli-workspace",
+  "private": true,
+  "packageManager": "pnpm@10.33.2",
+  "scripts": {
+    "build": "pnpm --filter @articlesh/cli build",
+    "test": "pnpm --filter @articlesh/cli test",
+    "types:check": "pnpm --filter @articlesh/cli types:check",
+    "check": "pnpm test && pnpm types:check && pnpm build"
+  }
+}
