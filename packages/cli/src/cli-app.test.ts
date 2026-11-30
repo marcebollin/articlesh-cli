@@ -1,6 +1,7 @@
 import { mkdtemp, readFile, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import { describe, expect, it } from "vitest";
 import { runCli } from "./cli-app";
 
@@ -24,6 +25,13 @@ describe("articles.sh CLI", () => {
 
 		expect(code).toBe(0);
 		expect(output.stdout.join("\n")).toContain("articlesh add <url>");
+		expect(output.stdout.join("\n")).toContain("articlesh boards list [--json]");
+		expect(output.stdout.join("\n")).toContain("articlesh boards show <name-or-id>");
+		expect(output.stdout.join("\n")).toContain("articlesh boards export <name-or-id>");
+		expect(output.stdout.join("\n")).toContain(
+			"articlesh auth login --token-stdin",
+		);
+		expect(output.stdout.join("\n")).not.toContain("--token <token>");
 		expect(output.stdout.join("\n")).not.toContain("  articles add <url>");
 	});
 
@@ -35,9 +43,10 @@ describe("articles.sh CLI", () => {
 
 		expect(
 			await runCli({
-				args: ["auth", "login", "--token", "artsh_pat_example"],
+				args: ["auth", "login", "--token-stdin"],
 				environment,
 				io: output.io,
+				stdin: Readable.from(["artsh_pat_example\n"]),
 			}),
 		).toBe(0);
 		expect(JSON.parse(await readFile(path, "utf8"))).toEqual({
@@ -52,6 +61,40 @@ describe("articles.sh CLI", () => {
 				io: output.io,
 			}),
 		).toBe(0);
+	});
+
+	it("does not accept tokens as command-line arguments", async () => {
+		const output = createIo();
+		const code = await runCli({
+			args: ["auth", "login", "--token", "artsh_pat_do_not_accept"],
+			io: output.io,
+		});
+
+		expect(code).toBe(1);
+		expect(output.stderr.join("\n")).not.toContain("artsh_pat_do_not_accept");
+	});
+
+	it("rejects unsafe API origins before storing credentials", async () => {
+		const directory = await mkdtemp(join(tmpdir(), "articlesh-cli-"));
+		const path = join(directory, "config.json");
+		const environment = { ARTICLESH_CONFIG_PATH: path };
+		const output = createIo();
+
+		const code = await runCli({
+			args: [
+				"auth",
+				"login",
+				"--token-stdin",
+				"--api-url",
+				"http://example.com",
+			],
+			environment,
+			io: output.io,
+			stdin: Readable.from(["artsh_pat_example\n"]),
+		});
+
+		expect(code).toBe(1);
+		expect(output.stderr.join("\n")).toContain("must use HTTPS");
 	});
 
 	it("reports environment authentication without exposing the token", async () => {
@@ -69,5 +112,4 @@ describe("articles.sh CLI", () => {
 		expect(output.stdout.join("\n")).toContain("ARTICLESH_TOKEN");
 		expect(output.stdout.join("\n")).not.toContain("artsh_pat_do_not_print");
 	});
-
 });

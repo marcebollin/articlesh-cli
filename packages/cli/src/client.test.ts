@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { createArticleInputSchema } from "@articlesh/contracts";
 import { createArticlesClient } from "./client";
 
 describe("articles.sh API client", () => {
@@ -64,5 +65,41 @@ describe("articles.sh API client", () => {
 			code: "ARTICLE_QUOTA_REACHED",
 			status: 409,
 		});
+	});
+
+	it("rejects non-HTTPS API origins unless they are local development URLs", () => {
+		expect(() =>
+			createArticlesClient({
+				token: "artsh_pat_secret",
+				apiUrl: "http://example.com",
+			}),
+		).toThrow(/must use HTTPS/);
+
+		expect(() =>
+			createArticlesClient({
+				token: "artsh_pat_secret",
+				apiUrl: "http://localhost:3001",
+			}),
+		).not.toThrow();
+	});
+
+	it("rejects non-public article URLs at the shared contract boundary", () => {
+		expect(
+			createArticleInputSchema.safeParse({
+				url: "https://example.com/article",
+			}).success,
+		).toBe(true);
+
+		for (const url of [
+			"file:///etc/passwd",
+			"http://localhost:3001/article",
+			"http://127.0.0.1/article",
+			"http://169.254.169.254/latest/meta-data",
+			"http://10.0.0.1/article",
+			"http://172.16.0.1/article",
+			"http://192.168.1.1/article",
+		]) {
+			expect(createArticleInputSchema.safeParse({ url }).success).toBe(false);
+		}
 	});
 });

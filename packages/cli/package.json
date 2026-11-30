@@ -1,6 +1,6 @@
 {
-  "name": "@articlesh/cli",
-  "version": "0.1.0",
+  "name": "@articlessh/cli",
+  "version": "0.2.0",
   "description": "Command-line client and JavaScript API for articles.sh",
   "license": "MIT",
   "repository": {
@@ -14,7 +14,7 @@
   },
   "type": "module",
   "bin": {
-    "articlesh": "./dist/cli.js"
+    "articlesh": "dist/cli.js"
   },
   "exports": {
     ".": {

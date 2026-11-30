@@ -1,3 +1,4 @@
+import { boardIdSchema } from "@articlesh/contracts";
 import { parseArgs } from "node:util";
 import { ArticlesApiError, createArticlesClient } from "./client";
 import {
@@ -13,10 +14,13 @@ type CliIo = {
 	stderr: (message: string) => void;
 };
 
+type CliStdin = AsyncIterable<Buffer | string>;
+
 type CommandContext = {
 	args: string[];
 	environment: CliEnvironment;
 	io: CliIo;
+	stdin: CliStdin;
 };
 
 type Command = {
@@ -28,10 +32,18 @@ type Command = {
 const help = `articles.sh CLI
 
 Usage:
-  articlesh auth login --token <token> [--api-url <url>]
+  articlesh auth login --token-stdin [--api-url <url>]
   articlesh auth status
   articlesh auth logout
   articlesh add <url> [options]
+  articlesh boards list [--json] [--api-url <url>]
+  articlesh boards show <name-or-id> [--json] [--api-url <url>]
+  articlesh boards export <name-or-id> [--api-url <url>]
+
+Boards:
+  Use a token with boards:read. Names match case and whitespace exactly.
+  If a name matches multiple boards, retry with an ID from stderr.
+  Export writes the same Markdown as Copy Markdown → All articles.
 
 Add options:
   --title <title>             Set a title
@@ -46,32 +58,48 @@ Environment:
   ARTICLESH_TOKEN, ARTICLESH_API_URL, ARTICLESH_CONFIG_PATH
 `;
 
+const readTokenFromStdin = async (stdin: CliStdin) => {
+	let raw = "";
+	for await (const chunk of stdin) {
+		raw += chunk.toString();
+	}
+
+	return raw.trim();
+};
+
 const loginCommand: Command = {
 	path: ["auth", "login"],
 	description: "Store a personal access token",
-	async run({ args, environment, io }) {
+	async run({ args, environment, io, stdin }) {
 		const { values } = parseArgs({
 			args,
 			options: {
-				token: { type: "string" },
+				"token-stdin": { type: "boolean", default: false },
 				"api-url": { type: "string" },
 			},
 			strict: true,
 		});
-		if (!values.token) {
-			throw new Error("--token is required.");
+		if (!values["token-stdin"]) {
+			throw new Error(
+				"Pass the token on stdin with `articlesh auth login --token-stdin`.",
+			);
+		}
+
+		const token = await readTokenFromStdin(stdin);
+		if (!token) {
+			throw new Error("No token was received on stdin.");
 		}
 
 		const current = await readStoredConfig(environment);
 		const path = await writeStoredConfig(
 			{
 				...current,
-				token: values.token,
+				token,
 				apiUrl: values["api-url"] ?? current.apiUrl,
 			},
 			environment,
 		);
-		io.stdout(`Authenticated. Credentials saved to ${path}`);
+		io.stdout(`Authenticated. Credentials saved to ${path}\n`);
 		return 0;
 	},
 };
@@ -81,7 +109,7 @@ const logoutCommand: Command = {
 	description: "Remove stored credentials",
 	async run({ environment, io }) {
 		await clearStoredConfig(environment);
-		io.stdout("Stored articles.sh credentials removed.");
+		io.stdout("Stored articles.sh credentials removed.\n");
 		return 0;
 	},
 };
@@ -92,14 +120,24 @@ const statusCommand: Command = {
 	async run({ environment, io }) {
 		const config = await resolveConfig(environment);
 		if (!config.token) {
-			io.stdout(`Not authenticated. API: ${config.apiUrl}`);
+			io.stdout(`Not authenticated. API: ${config.apiUrl}\n`);
 			return 1;
 		}
 
-		io.stdout(`Authenticated via ${config.tokenSource}. API: ${config.apiUrl}`);
+		io.stdout(`Authenticated via ${config.tokenSource}. API: ${config.apiUrl}\n`);
 		return 0;
 	},
 };
+
+async function authenticatedClient(environment: CliEnvironment, apiUrl?: string) {
+	const config = await resolveConfig(environment);
+	if (!config.token) {
+		throw new Error(
+			"Not authenticated. Run `articlesh auth login --token-stdin` or set ARTICLESH_TOKEN.",
+		);
+	}
+	return createArticlesClient({ token: config.token, apiUrl: apiUrl ?? config.apiUrl });
+}
 
 const addCommand: Command = {
 	path: ["add"],
@@ -129,17 +167,7 @@ const addCommand: Command = {
 			throw new Error("The article URL is invalid.");
 		}
 
-		const config = await resolveConfig(environment);
-		if (!config.token) {
-			throw new Error(
-				"Not authenticated. Run `articlesh auth login --token <token>` or set ARTICLESH_TOKEN.",
-			);
-		}
-
-		const client = createArticlesClient({
-			token: config.token,
-			apiUrl: values["api-url"] ?? config.apiUrl,
-		});
+		const client = await authenticatedClient(environment, values["api-url"]);
 		const article = await client.createArticle({
 			url,
 			scrape: !values["no-scrape"],
@@ -151,7 +179,7 @@ const addCommand: Command = {
 		});
 
 		if (values.json) {
-			io.stdout(JSON.stringify(article));
+			io.stdout(`${JSON.stringify(article)}\n`);
 			return 0;
 		}
 
@@ -160,36 +188,144 @@ const addCommand: Command = {
 				`Saved ${article.title ?? article.url}`,
 				`ID: ${article.id}`,
 				`Status: ${article.processingStatus}`,
+				"",
 			].join("\n"),
 		);
 		return 0;
 	},
 };
 
-const commands = [loginCommand, logoutCommand, statusCommand, addCommand];
+class BoardLookupError extends Error {
+	constructor(
+		readonly code: "AMBIGUOUS_BOARD_NAME" | "RESOURCE_NOT_FOUND",
+		message: string,
+		readonly matchingIds?: string[],
+	) {
+		super(message);
+	}
+}
+
+async function readBoardByNameOrId<T>(
+	client: ReturnType<typeof createArticlesClient>,
+	reference: string,
+	readById: (id: string) => Promise<T>,
+) {
+	let missingId: ArticlesApiError | undefined;
+	if (boardIdSchema.safeParse(reference).success) {
+		try {
+			return await readById(reference);
+		} catch (error) {
+			// A UUID can also be a board name. Only fall back after an absent ID.
+			if (!(
+				error instanceof ArticlesApiError &&
+				error.status === 404 &&
+				error.code === "RESOURCE_NOT_FOUND"
+			)) {
+				throw error;
+			}
+			missingId = error;
+		}
+	}
+	const boards = await client.listBoards();
+	const matches = boards.filter((board) => board.name === reference);
+	if (matches.length === 0) {
+		throw missingId ?? new BoardLookupError("RESOURCE_NOT_FOUND", "Board not found.");
+	}
+	if (matches.length > 1) {
+		const ids = matches.map((board) => board.id);
+		throw new BoardLookupError(
+			"AMBIGUOUS_BOARD_NAME",
+			`Several boards match ${JSON.stringify(reference)}. Use one of these IDs: ${ids.join(", ")}.`,
+			ids,
+		);
+	}
+	return readById(matches[0].id);
+}
+
+function boardCommand(action: "list" | "show" | "export"): Command {
+	return {
+		path: ["boards", action],
+		description: `${action} a reading board`,
+		async run({ args, environment, io }) {
+			const { values, positionals } = parseArgs({
+				args,
+				allowPositionals: true,
+				options: {
+					"api-url": { type: "string" },
+					json: { type: "boolean", default: false },
+				},
+			});
+			const reference = positionals[0];
+			const expectedArguments = action === "list" ? 0 : 1;
+			if (positionals.length !== expectedArguments || reference === "") {
+				throw new Error(
+					`Usage: articlesh boards ${action}${action === "list" ? "" : " <name-or-id>"}`,
+				);
+			}
+			if (action === "export" && values.json) {
+				throw new Error("Use boards show --json for structured output.");
+			}
+			const client = await authenticatedClient(environment, values["api-url"]);
+			if (action === "export") {
+				io.stdout(await readBoardByNameOrId(client, reference, client.exportBoard));
+			} else if (action === "list") {
+				const boards = await client.listBoards();
+				const output = values.json
+					? JSON.stringify(boards)
+					: boards.map((board) => `${board.id}\t${board.name}`).join("\n") || "No boards.";
+				io.stdout(`${output}\n`);
+			} else {
+				const board = await readBoardByNameOrId(client, reference, client.getBoard);
+				const output = values.json
+					? JSON.stringify(board)
+					: [
+							`${board.name} (${board.id})`,
+							...board.items.map(
+								({ article, status, notes }) =>
+									`[${status ?? "—"}] ${article.title ?? article.url}${notes ? ` — ${notes}` : ""}`,
+							),
+						].join("\n");
+				io.stdout(`${output}\n`);
+			}
+			return 0;
+		},
+	};
+}
+
+const commands = [
+	loginCommand,
+	logoutCommand,
+	statusCommand,
+	addCommand,
+	boardCommand("list"),
+	boardCommand("show"),
+	boardCommand("export"),
+];
 
 const findCommand = (args: string[]) => {
 	return [...commands]
 		.sort((left, right) => right.path.length - left.path.length)
-		.find((command) =>
-			command.path.every((segment, index) => args[index] === segment),
-		);
+		.find((command) => command.path.every((segment, index) => args[index] === segment));
 };
 
 export const runCli = async ({
 	args,
 	environment = process.env,
 	io = {
-		stdout: (message) => console.log(message),
+		stdout: (message) => process.stdout.write(message),
 		stderr: (message) => console.error(message),
 	},
+	stdin = process.stdin,
 }: {
 	args: string[];
 	environment?: CliEnvironment;
 	io?: CliIo;
+	stdin?: CliStdin;
 }) => {
-	if (args.length === 0 || args.includes("--help") || args.includes("-h")) {
-		io.stdout(help.trimEnd());
+	const endOfOptions = args.indexOf("--");
+	const options = endOfOptions < 0 ? args : args.slice(0, endOfOptions);
+	if (args.length === 0 || options.includes("--help") || options.includes("-h")) {
+		io.stdout(help);
 		return 0;
 	}
 
@@ -204,9 +340,10 @@ export const runCli = async ({
 			args: args.slice(command.path.length),
 			environment,
 			io,
+			stdin,
 		});
 	} catch (error) {
-		const jsonOutput = args.includes("--json");
+		const jsonOutput = options.includes("--json");
 		if (error instanceof ArticlesApiError) {
 			io.stderr(
 				jsonOutput
@@ -225,7 +362,15 @@ export const runCli = async ({
 		const message = error instanceof Error ? error.message : "Command failed.";
 		io.stderr(
 			jsonOutput
-				? JSON.stringify({ error: { code: "CLI_ERROR", message } })
+				? JSON.stringify({
+						error: {
+							code: error instanceof BoardLookupError ? error.code : "CLI_ERROR",
+							message,
+							...(error instanceof BoardLookupError && error.matchingIds
+								? { details: { matchingIds: error.matchingIds } }
+								: {}),
+						},
+					})
 				: message,
 		);
 		return 1;

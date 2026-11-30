@@ -2,6 +2,7 @@ import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { z } from "zod";
+import { normalizeSafeApiUrl } from "./api-url";
 
 const configSchema = z.object({
 	token: z.string().min(1).optional(),
@@ -78,12 +79,13 @@ export const resolveConfig = async (
 	environment: CliEnvironment = process.env,
 ) => {
 	const stored = await readStoredConfig(environment);
+	const apiUrl =
+		environment.ARTICLESH_API_URL ??
+		stored.apiUrl ??
+		"https://articles.sh";
 	return {
 		token: environment.ARTICLESH_TOKEN ?? stored.token,
-		apiUrl:
-			environment.ARTICLESH_API_URL ??
-			stored.apiUrl ??
-			"https://articles.sh",
+		apiUrl: normalizeSafeApiUrl(apiUrl),
 		tokenSource: environment.ARTICLESH_TOKEN
 			? "ARTICLESH_TOKEN"
 			: stored.token
@@ -98,8 +100,14 @@ export const writeStoredConfig = async (
 ) => {
 	const path = getConfigPath(environment);
 	const parsed = configSchema.parse(config);
+	const normalized = {
+		...parsed,
+		apiUrl: parsed.apiUrl ? normalizeSafeApiUrl(parsed.apiUrl) : undefined,
+	};
 	await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-	await writeFile(path, `${JSON.stringify(parsed, null, 2)}\n`, { mode: 0o600 });
+	await writeFile(path, `${JSON.stringify(normalized, null, 2)}\n`, {
+		mode: 0o600,
+	});
 	await chmod(path, 0o600);
 	return path;
 };

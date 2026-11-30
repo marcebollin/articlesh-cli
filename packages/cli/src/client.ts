@@ -1,8 +1,40 @@
 import {
 	apiErrorSchema,
+	boardIdSchema,
+	createArticleInputSchema,
 	createArticleResponseSchema,
-	type CreateArticleInput,
+	getBoardResponseSchema,
+	listBoardsResponseSchema,
 } from "@articlesh/contracts";
+import { normalizeSafeApiUrl } from "./api-url";
+
+export type ArticleSourceInput =
+	| { mode: "auto" }
+	| { mode: "existing"; resourceId: string }
+	| { mode: "new"; name: string; url?: string };
+
+export type CreateArticleInput = {
+	url: string;
+	scrape?: boolean;
+	title?: string;
+	description?: string;
+	content?: string;
+	processInCloud?: boolean;
+	categoryNames?: string[];
+	saveSource?: boolean;
+	source?: ArticleSourceInput;
+};
+
+export type ArticleSummary = {
+	id: string;
+	url: string;
+	title: string | null;
+	description: string | null;
+	faviconUrl: string | null;
+	imageUrl: string | null;
+	processingStatus: string;
+	createdAt: string;
+};
 
 export type ArticlesClientOptions = {
 	apiUrl?: string;
@@ -34,8 +66,6 @@ export class ArticlesApiError extends Error {
 	}
 }
 
-const normalizeApiUrl = (value: string) => value.replace(/\/+$/, "");
-
 export const createArticlesClient = ({
 	apiUrl = "https://articles.sh",
 	token,
@@ -44,16 +74,16 @@ export const createArticlesClient = ({
 	if (!token.trim()) {
 		throw new Error("An articles.sh personal access token is required.");
 	}
+	const safeApiUrl = normalizeSafeApiUrl(apiUrl);
 
 	const request = async (path: string, init: RequestInit) => {
 		let response: Response;
 		try {
-			response = await fetchImplementation(`${normalizeApiUrl(apiUrl)}${path}`, {
+			response = await fetchImplementation(`${safeApiUrl}${path}`, {
 				...init,
 				headers: {
 					accept: "application/json",
 					authorization: `Bearer ${token}`,
-					"content-type": "application/json",
 					...init.headers,
 				},
 			});
@@ -68,8 +98,8 @@ export const createArticlesClient = ({
 			});
 		}
 
-		const body: unknown = await response.json().catch(() => null);
 		if (!response.ok) {
+			const body: unknown = await response.json().catch(() => null);
 			const parsedError = apiErrorSchema.safeParse(body);
 			if (parsedError.success) {
 				throw new ArticlesApiError({
@@ -87,16 +117,44 @@ export const createArticlesClient = ({
 			});
 		}
 
-		return body;
+		return response;
 	};
 
 	return {
 		async createArticle(input: CreateArticleInput) {
-			const body = await request("/api/v1/articles", {
+			const parsedInput = createArticleInputSchema.parse(input);
+			const response = await request("/api/v1/articles", {
 				method: "POST",
-				body: JSON.stringify(input),
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify(parsedInput),
 			});
-			return createArticleResponseSchema.parse(body).data;
+			return createArticleResponseSchema.parse(await response.json()).data;
+		},
+		async listBoards() {
+			const response = await request("/api/v1/boards", { method: "GET" });
+			return listBoardsResponseSchema.parse(await response.json()).data;
+		},
+		async getBoard(id: string) {
+			const response = await request(`/api/v1/boards/${boardIdSchema.parse(id)}`, {
+				method: "GET",
+			});
+			return getBoardResponseSchema.parse(await response.json()).data;
+		},
+		async exportBoard(id: string) {
+			const response = await request(`/api/v1/boards/${boardIdSchema.parse(id)}?format=markdown`, {
+				method: "GET",
+				headers: { accept: "text/markdown" },
+			});
+			if (
+				response.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "text/markdown"
+			) {
+				throw new ArticlesApiError({
+					code: "INVALID_RESPONSE",
+					message: "Expected a Markdown board export from articles.sh.",
+					status: response.status,
+				});
+			}
+			return response.text();
 		},
 	};
 };

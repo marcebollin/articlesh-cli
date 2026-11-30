@@ -2,8 +2,7 @@ export {
 	createArticlesClient,
 	ArticlesApiError,
 	type ArticlesClientOptions,
+	type ArticleSourceInput,
+	type ArticleSummary,
+	type CreateArticleInput,
 } from "./client";
-export type {
-	ArticleSummary,
-	CreateArticleInput,
-} from "@articlesh/contracts";
