@@ -15,10 +15,25 @@ pbpaste | articlesh auth login --token-stdin
 articlesh add https://example.com/article
 ```
 
+Select **Read articles** in **Account → CLI access** to browse saved articles from the terminal.
+
+```bash
+articlesh articles list
+articlesh articles show <article-id>
+```
+
 With a token granted **Read and export boards**, export a board by its exact name in one command.
 
 ```bash
 articlesh boards export "Field notes" > field-notes.md
+```
+
+Use note read/write grants to create a reading list from stdin and review daily tasks.
+
+```sh
+printf '%s\n' '- [ ] Read the essay' | articlesh notes create --title "Reading list" --stdin
+articlesh notes today
+articlesh notes --help
 ```
 
 See [`packages/cli/README.md`](packages/cli/README.md) for command and SDK

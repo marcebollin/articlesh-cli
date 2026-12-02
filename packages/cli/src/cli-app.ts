@@ -1,6 +1,8 @@
 import { boardIdSchema } from "@articlesh/contracts";
 import { parseArgs } from "node:util";
-import { ArticlesApiError, createArticlesClient } from "./client";
+import { listArticlesCommand, showArticleCommand } from "./articles-cli";
+import { ArticlesApiError, type createArticlesClient } from "./client";
+import { authenticatedClient, type CliIo, type CliStdin, type Command } from "./cli-command";
 import {
 	clearStoredConfig,
 	readStoredConfig,
@@ -8,26 +10,7 @@ import {
 	writeStoredConfig,
 	type CliEnvironment,
 } from "./config";
-
-type CliIo = {
-	stdout: (message: string) => void;
-	stderr: (message: string) => void;
-};
-
-type CliStdin = AsyncIterable<Buffer | string>;
-
-type CommandContext = {
-	args: string[];
-	environment: CliEnvironment;
-	io: CliIo;
-	stdin: CliStdin;
-};
-
-type Command = {
-	path: string[];
-	description: string;
-	run: (context: CommandContext) => Promise<number>;
-};
+import { noteCommands, notesHelp } from "./notes-cli";
 
 const help = `articles.sh CLI
 
@@ -36,9 +19,22 @@ Usage:
   articlesh auth status
   articlesh auth logout
   articlesh add <url> [options]
+  articlesh articles list [--offset <n>] [--limit <n>] [--json] [--api-url <url>]
+  articlesh articles show <article-id> [--json] [--api-url <url>]
   articlesh boards list [--json] [--api-url <url>]
   articlesh boards show <name-or-id> [--json] [--api-url <url>]
   articlesh boards export <name-or-id> [--api-url <url>]
+  articlesh notes <command> [options]
+
+Permissions (Account → CLI access):
+  articles:read    List and read your saved articles
+  articles:write   Save articles with add
+  boards:read      Read and export boards
+  notes:read       Read notes, linked item names, and daily tasks
+  notes:write      Create and edit notes, links, and daily tasks
+
+Notes:
+  Run articlesh notes --help for search, editing, links, Markdown, and daily tasks.
 
 Boards:
   Use a token with boards:read. Names match case and whitespace exactly.
@@ -128,16 +124,6 @@ const statusCommand: Command = {
 		return 0;
 	},
 };
-
-async function authenticatedClient(environment: CliEnvironment, apiUrl?: string) {
-	const config = await resolveConfig(environment);
-	if (!config.token) {
-		throw new Error(
-			"Not authenticated. Run `articlesh auth login --token-stdin` or set ARTICLESH_TOKEN.",
-		);
-	}
-	return createArticlesClient({ token: config.token, apiUrl: apiUrl ?? config.apiUrl });
-}
 
 const addCommand: Command = {
 	path: ["add"],
@@ -297,9 +283,12 @@ const commands = [
 	logoutCommand,
 	statusCommand,
 	addCommand,
+	listArticlesCommand,
+	showArticleCommand,
 	boardCommand("list"),
 	boardCommand("show"),
 	boardCommand("export"),
+	...noteCommands,
 ];
 
 const findCommand = (args: string[]) => {
@@ -325,7 +314,7 @@ export const runCli = async ({
 	const endOfOptions = args.indexOf("--");
 	const options = endOfOptions < 0 ? args : args.slice(0, endOfOptions);
 	if (args.length === 0 || options.includes("--help") || options.includes("-h")) {
-		io.stdout(help);
+		io.stdout(args[0] === "notes" ? notesHelp : help);
 		return 0;
 	}
 
@@ -352,6 +341,8 @@ export const runCli = async ({
 								code: error.code,
 								message: error.message,
 								status: error.status,
+								...(command.path[0] === "notes" && error.code === "NOTE_CONFLICT" &&
+									error.details !== undefined ? { details: error.details } : {}),
 							},
 						})
 					: `${error.code}: ${error.message}`,

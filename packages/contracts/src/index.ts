@@ -1,4 +1,7 @@
+export * from "./notes";
+export * from "./pagination";
 import { z } from "zod";
+import { pageSchema } from "./pagination";
 
 const isPrivateIpv4 = (hostname: string) => {
 	const parts = hostname.split(".");
@@ -88,6 +91,8 @@ export const articleSourceInputSchema = z.discriminatedUnion("mode", [
 
 export const createArticleInputSchema = z.object({
 	url: articleUrlSchema,
+	// Requesting a scrape always registers a cloud job. For manual input,
+	// processInCloud enables asynchronous enrichment and categorization.
 	scrape: z.boolean().optional(),
 	title: z.string().optional(),
 	description: z.string().optional(),
@@ -113,6 +118,7 @@ export const apiErrorCodeSchema = z.enum([
 	"AUTHENTICATION_REQUIRED",
 	"INVALID_TOKEN",
 	"INSUFFICIENT_SCOPE",
+	"NOTE_CONFLICT",
 	"INVALID_REQUEST",
 	"ARTICLE_QUOTA_REACHED",
 	"SOURCE_QUOTA_REACHED",
@@ -131,6 +137,21 @@ export const apiErrorSchema = z.object({
 
 export const createArticleResponseSchema = z.object({
 	data: articleSummarySchema,
+});
+
+// Saved links can predate the current URL validation for new captures.
+export const articleIdSchema = z.guid();
+const savedArticleSchema = z.object({
+	id: articleIdSchema,
+	url: z.string(),
+	title: z.string().nullable(),
+	description: z.string().nullable(),
+	isRead: z.boolean().nullable(),
+	createdAt: z.string().nullable(),
+});
+export const listArticlesResponseSchema = z.object({ data: pageSchema(savedArticleSchema) });
+export const getArticleResponseSchema = z.object({
+	data: savedArticleSchema.extend({ markdown: z.string().nullable() }),
 });
 
 export type ApiErrorCode = z.infer<typeof apiErrorCodeSchema>;

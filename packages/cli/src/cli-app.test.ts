@@ -2,7 +2,7 @@ import { mkdtemp, readFile, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { runCli } from "./cli-app";
 
 const createIo = () => {
@@ -25,6 +25,9 @@ describe("articles.sh CLI", () => {
 
 		expect(code).toBe(0);
 		expect(output.stdout.join("\n")).toContain("articlesh add <url>");
+		expect(output.stdout.join("\n")).toContain("articlesh articles list");
+		expect(output.stdout.join("\n")).toContain("articlesh articles show <article-id>");
+		expect(output.stdout.join("\n")).toContain("articles:read");
 		expect(output.stdout.join("\n")).toContain("articlesh boards list [--json]");
 		expect(output.stdout.join("\n")).toContain("articlesh boards show <name-or-id>");
 		expect(output.stdout.join("\n")).toContain("articlesh boards export <name-or-id>");
@@ -33,6 +36,39 @@ describe("articles.sh CLI", () => {
 		);
 		expect(output.stdout.join("\n")).not.toContain("--token <token>");
 		expect(output.stdout.join("\n")).not.toContain("  articles add <url>");
+	});
+
+	it("lists article IDs for discovery and prints the selected article's stored body", async () => {
+		const id = "9d6518c9-fa1f-4277-a207-e907a7370887";
+		const article = { id, title: "An essay", url: "https://example.com", description: null, createdAt: null, isRead: false };
+		const origin = "https://cli.example.test";
+		const environment = { ARTICLESH_TOKEN: "read-token", ARTICLESH_API_URL: origin };
+		const fetcher = vi.fn(async (url: string, init: RequestInit) => {
+			expect(init.method).toBe("GET");
+			expect(new Headers(init.headers).get("authorization")).toBe("Bearer read-token");
+			if (url === `${origin}/api/v1/articles/${id}`) {
+				return Response.json({ data: { ...article, markdown: "Saved **text**." } });
+			}
+			expect(url).toBe(`${origin}/api/v1/articles?offset=5&limit=1`);
+			return Response.json({ data: { items: [article], nextOffset: 6 } });
+		});
+		vi.stubGlobal("fetch", fetcher);
+		try {
+			const output = createIo();
+			const args = ["articles", "list", "--limit", "1", "--offset", "5"];
+			expect(await runCli({ args, environment, io: output.io })).toBe(0);
+			expect(output.stdout).toEqual([`${id}\tAn essay\n`]);
+			expect(output.stderr).toEqual(["More results. Repeat with --offset 6."]);
+			const json = createIo();
+			expect(await runCli({ args: [...args, "--json"], environment, io: json.io })).toBe(0);
+			expect(JSON.parse(json.stdout[0])).toEqual({ items: [article], nextOffset: 6 });
+			expect(json.stderr).toEqual([]);
+			const shown = createIo();
+			expect(await runCli({ args: ["articles", "show", id], environment, io: shown.io })).toBe(0);
+			expect(shown.stdout).toEqual(["An essay\nhttps://example.com\n\nSaved **text**.\n"]);
+		} finally {
+			vi.unstubAllGlobals();
+		}
 	});
 
 	it("stores and removes credentials with restrictive permissions", async () => {
